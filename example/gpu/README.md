@@ -215,6 +215,7 @@ int kprobe_exec() {
 - **[maca-counter-two-probe](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca-counter-two-probe)**: MetaX MACA kprobe + kretprobe counter on one kernel (per-block entry timestamp, per-pid call count and cumulative duration)
 - **[rocm-counter](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/rocm-counter)**: AMD ROCm GPU instrumentation (experimental)
 - **[maca_launchlate](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca_launchlate)**: MetaX MACA launch-pacing profiler (CPU uprobe on `mcLaunchKernel` + GPU kprobe; reports CPU/GPU interval histograms)
+- **[maca_kernel_trace](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca_kernel_trace)**: MetaX MACA kernel entry tracer (GPU kprobe on `vectorAdd`, `BPF_MAP_TYPE_GPU_RINGBUF_MAP` on MACA; per-launch block/thread indices and `clock64()` timestamp)
 
 ### Key Components
 
@@ -261,7 +262,9 @@ Key features:
 - Asynchronous data collection with low overhead
 - Compatible with `bpf_perf_event_output()` helper
 
-Implementation: `runtime/src/bpf_map/gpu/nv_gpu_ringbuf_map.cpp`
+Implementation: `runtime/src/bpf_map/gpu/nv_gpu_ringbuf_map.cpp` (CUDA),
+`runtime/src/bpf_map/gpu/maca_gpu_ringbuf_map.cpp` (MACA: rings live in the
+boost shm segment, drained by the syscall-server)
 
 ## GPU Helper Functions
 
