@@ -28,6 +28,10 @@
 #include <nv_attach_impl.hpp>
 #include <nv_attach_private_data.hpp>
 #endif
+#ifdef GPROBE_ENABLE_MACA_ATTACH
+#include <maca_attach_impl.hpp>
+#include <maca_attach_private_data.hpp>
+#endif
 using namespace std;
 using namespace gprobe;
 
@@ -151,6 +155,13 @@ int main(int argc, char *argv[])
 #if defined(GPROBE_ENABLE_CUDA_ATTACH)
 		cerr << "Usage: " << argv[0]
 		     << " [load|import|export|remove|run|run-on-cuda] ..."
+		     << endl
+		     << "Command-line tool to inspect and manage userspace eBPF objects"
+		     << endl;
+
+#elif defined(GPROBE_ENABLE_MACA_ATTACH)
+		cerr << "Usage: " << argv[0]
+		     << " [load|import|export|remove|run|run-on-maca] ..."
 		     << endl
 		     << "Command-line tool to inspect and manage userspace eBPF objects"
 		     << endl;
@@ -373,6 +384,98 @@ int main(int argc, char *argv[])
 		}
 	}
 	#endif
+#if defined(GPROBE_ENABLE_MACA_ATTACH)
+	else if (cmd == "run-on-maca") {
+		if (argc != 3 && argc != 4 && argc != 10) {
+			cerr << "Usage: " << argv[0]
+			     << " run-on-maca [program name] [run count (optional, defaults to 1)]"
+			     << " [gridX gridY gridZ blockX blockY blockZ] (optional)"
+			     << endl;
+			return 1;
+		}
+		int run_count = 1;
+		if (argc >= 4) {
+			run_count = atoi(argv[3]);
+		}
+		int gridX = 1, gridY = 1, gridZ = 1;
+		int blockX = 1, blockY = 1, blockZ = 1;
+		bool has_dims = false;
+		if (argc == 10) {
+			has_dims = true;
+			gridX = atoi(argv[4]);
+			gridY = atoi(argv[5]);
+			gridZ = atoi(argv[6]);
+			blockX = atoi(argv[7]);
+			blockY = atoi(argv[8]);
+			blockZ = atoi(argv[9]);
+		}
+		try {
+			gprobe_initialize_global_shm(shm_open_type::SHM_OPEN_ONLY);
+			auto &runtime_config = gprobe_get_runtime_config();
+			gprobe_set_logger(
+				std::string(runtime_config.get_logger_output_path()));
+			bpf_attach_ctx ctx;
+			ctx.register_attach_impl(
+				{ gprobe::attach::ATTACH_MACA_PROBE,
+				  gprobe::attach::ATTACH_MACA_RETPROBE },
+				std::make_unique<attach::maca_attach_impl>(),
+				[](const std::string_view &sv, int &err) {
+					std::unique_ptr<
+						gprobe::attach::attach_private_data>
+						priv_data = std::make_unique<
+							gprobe::attach::
+								maca_attach_private_data>();
+					if (int e = priv_data->initialize_from_string(
+						    sv);
+					    e < 0) {
+						err = e;
+						return std::unique_ptr<
+							gprobe::attach::
+								attach_private_data>();
+					}
+					return priv_data;
+				});
+			ctx.init_attach_ctx_from_handlers(runtime_config);
+			if (auto impl = ctx.find_maca_attach_impl(); impl) {
+				const int id = (*impl)->find_attach_entry_by_program_name(
+					argv[2]);
+				if (id == -1) {
+					SPDLOG_ERROR("Unable to find program: {}",
+						     argv[2]);
+					return 1;
+				}
+				int err = 0;
+				if (has_dims) {
+					err = (*impl)->run_attach_entry_on_gpu(
+						id, run_count, gridX, gridY, gridZ,
+						blockX, blockY, blockZ);
+				} else {
+					err = (*impl)->run_attach_entry_on_gpu(
+						id, run_count);
+				}
+				if (err) {
+					SPDLOG_ERROR("Unable to run program: {}", err);
+					return 1;
+				}
+				return 0;
+			}
+			SPDLOG_ERROR("maca_attach_impl not found!");
+			return 1;
+		} catch (const boost::interprocess::interprocess_exception &e) {
+			cerr << "Error: Failed to access shared memory: " << e.what() << endl
+			     << "Hint: Shared memory may not exist, be corrupted, or permission denied." << endl;
+			std::string shm_name = gprobe::get_global_shm_name();
+			std::string shm_path = "/dev/shm/" + shm_name;
+			cerr << "Current shared memory: " << shm_path << endl;
+			if (std::string(e.what()).find("Permission denied") != std::string::npos) {
+				cerr << "Try running with sudo or check if the shared memory was created by root." << endl;
+			} else {
+				cerr << "Hint: Shared memory does not exist. Please ensure gprobe server is running." << endl;
+			}
+			return 1;
+		}
+	}
+#endif
 	else {
 		cerr << "Invalid subcommand " << cmd << endl;
 		return 1;

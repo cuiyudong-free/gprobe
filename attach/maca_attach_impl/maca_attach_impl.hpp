@@ -59,6 +59,9 @@ struct maca_attach_entry {
 	// "kprobe" / "kretprobe"
 	std::string probe_type;
 	std::vector<ebpf_inst> instructions;
+	// eBPF program name (e.g. maca__vec_add), used by
+	// find_attach_entry_by_program_name for direct-run.
+	std::string program_name;
 };
 
 // All probes compiled into one instrumented device object, as (probe_type,
@@ -93,6 +96,15 @@ class maca_attach_impl final : public base_attach_impl {
 
 	std::optional<mcFunction_t>
 	find_instrumented_kernel_function(const std::string &name) const;
+
+	// Direct-run support (mirrors nv_attach_impl): look up an attach
+	// entry by its eBPF program name and run it as a standalone GPU
+	// kernel, without an application kernel to instrument.
+	int find_attach_entry_by_program_name(const char *name) const;
+	int run_attach_entry_on_gpu(int attach_id, int run_count = 1,
+				    int grid_dim_x = 1, int grid_dim_y = 1,
+				    int grid_dim_z = 1, int block_dim_x = 1,
+				    int block_dim_y = 1, int block_dim_z = 1);
 
 	bool is_enabled() const noexcept;
 	const char *get_default_helper_path() const;
@@ -133,6 +145,11 @@ class maca_attach_impl final : public base_attach_impl {
 	mutable std::mutex hook_entries_mutex;
 
 	std::atomic<bool> enabled{ true };
+
+	// Cached at attach time for direct-run (run_attach_entry_on_gpu):
+	// the CommSharedMem device pointer and the map metadata snapshot.
+	uintptr_t shared_mem_ptr = 0;
+	std::optional<std::vector<MapBasicInfo> > map_basic_info;
 
 	mutable std::mutex patched_global_cache_mutex;
 	std::unordered_map<std::string, std::pair<void *, size_t> >

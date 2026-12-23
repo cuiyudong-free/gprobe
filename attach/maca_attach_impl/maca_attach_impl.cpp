@@ -179,6 +179,29 @@ int maca_attach_impl::create_attach_with_ebpf_callback(
 
 	const int id = allocate_id();
 
+	// Direct-run mode (SEC("kprobe/__directly_run")): the eBPF program
+	// itself is the GPU workload, so there is no application kernel to
+	// instrument and no pipeline compile here. Record the entry and
+	// cache the shm/map metadata; run_attach_entry_on_gpu builds a
+	// standalone module from a stub kernel later. Mirrors the CUDA
+	// directly_run_on_gpu flow.
+	if (kernel_name == "__directly_run") {
+		std::lock_guard<std::mutex> guard(hook_entries_mutex);
+		maca_attach_entry attach_entry;
+		attach_entry.kernel_name = kernel_name;
+		attach_entry.probe_type = probe_type;
+		attach_entry.instructions = data.instructions;
+		attach_entry.program_name = data.program_name;
+		hook_entries[id] = std::move(attach_entry);
+		shared_mem_ptr = data.comm_shared_mem;
+		map_basic_info = data.map_basic_info;
+		enabled.store(true, std::memory_order_release);
+		SPDLOG_INFO(
+			"maca_attach_impl: direct-run attach id {} -> program {}",
+			id, data.program_name);
+		return id;
+	}
+
 	// Register the attach entry first, then derive the live set of probes
 	// for this kernel from hook_entries: a regenerated module must contain
 	// every active probe of the kernel (e.g. kprobe + kretprobe), and the
@@ -201,6 +224,7 @@ int maca_attach_impl::create_attach_with_ebpf_callback(
 		attach_entry.kernel_name = kernel_name;
 		attach_entry.probe_type = probe_type;
 		attach_entry.instructions = data.instructions;
+		attach_entry.program_name = data.program_name;
 		hook_entries[id] = std::move(attach_entry);
 		for (const auto &kv : hook_entries) {
 			if (kv.second.kernel_name == kernel_name)
@@ -535,6 +559,310 @@ int maca_attach_impl::create_attach_with_ebpf_callback(
 			    kernel_name);
 	}
 	return id;
+}
+
+int maca_attach_impl::find_attach_entry_by_program_name(const char *name) const
+{
+	std::lock_guard<std::mutex> guard(hook_entries_mutex);
+	for (const auto &entry : hook_entries) {
+		if (entry.second.program_name == name)
+			return entry.first;
+	}
+	return -1;
+}
+
+// Direct-run mode (port of nv_attach_impl::run_attach_entry_on_gpu): the
+// eBPF program itself is the GPU workload. Lift it to MACA GPU IR, wrap it
+// around an empty stub kernel named bpf_main via maca-pipeline-helper, load
+// the resulting device object and launch it run_count times. No application
+// kernel or GPROBE_MACA_SOURCE is involved.
+int maca_attach_impl::run_attach_entry_on_gpu(int attach_id, int run_count,
+					      int grid_dim_x, int grid_dim_y,
+					      int grid_dim_z, int block_dim_x,
+					      int block_dim_y, int block_dim_z)
+{
+	if (shared_mem_ptr == 0) {
+		SPDLOG_ERROR(
+			"shared_mem_ptr is not initialized; cannot run attach {} on GPU",
+			attach_id);
+		return -1;
+	}
+	if (run_count < 1) {
+		SPDLOG_ERROR("run_count must be greater than 0");
+		return -1;
+	}
+	std::vector<ebpf_inst> insts;
+	{
+		std::lock_guard<std::mutex> guard(hook_entries_mutex);
+		auto itr = hook_entries.find(attach_id);
+		if (itr == hook_entries.end()) {
+			SPDLOG_ERROR("Invalid attach id {}", attach_id);
+			return -1;
+		}
+		insts = itr->second.instructions;
+	}
+	SPDLOG_INFO("Running program on GPU");
+
+	std::string mcpu = "xcore1000";
+	const char *mcpu_env = std::getenv("GPROBE_MACA_MCPU");
+	if (mcpu_env)
+		mcpu = mcpu_env;
+
+	// eBPF -> GPU IR. Naming the entry "bpf_main" makes the lifter emit
+	// ebpf_probe_entry_bpf_main, which the pipeline inserts at the stub
+	// kernel's entry block.
+	std::string ir_str;
+	try {
+		gprobe::llvmbpf_vm vm;
+		vm.set_aot_target("mxc-metax-macahca");
+		if (vm.load_code(insts.data(),
+				 insts.size() * sizeof(ebpf_inst)) < 0) {
+			SPDLOG_ERROR(
+				"maca_attach_impl: failed to load eBPF code: {}",
+				vm.get_error_message());
+			return -EINVAL;
+		}
+		for (int i = 0; i < 1000; i++) {
+			vm.register_external_function(
+				i, "helper_" + std::to_string(i), nullptr);
+		}
+		ir_str = vm.get_llvm_module_ir("bpf_main", "kprobe");
+		if (ir_str.empty()) {
+			SPDLOG_ERROR(
+				"maca_attach_impl: IR generation failed: {}",
+				vm.get_error_message());
+			return -EFAULT;
+		}
+	} catch (const std::exception &e) {
+		SPDLOG_ERROR("maca_attach_impl: IR generation failed: {}",
+			     e.what());
+		return -EFAULT;
+	}
+
+	// Temporary files: eBPF IR, stub kernel source, pipeline output.
+	// The pipeline compiles the stub with an explicit `-x maca`, so no
+	// file extension is needed.
+	char tmp_ir[] = "/tmp/gprobe_maca_direct_ir.XXXXXX";
+	char tmp_stub[] = "/tmp/gprobe_maca_direct_stub.XXXXXX";
+	char tmp_out[] = "/tmp/gprobe_maca_direct_obj.XXXXXX";
+	auto cleanup_tmp_files = [&]() {
+		unlink(tmp_ir);
+		unlink(tmp_stub);
+		unlink(tmp_out);
+	};
+	int tmp_ir_fd = mkstemp(tmp_ir);
+	if (tmp_ir_fd < 0) {
+		SPDLOG_ERROR("maca_attach_impl: mkstemp(IR) failed");
+		return -EFAULT;
+	}
+	(void)!write(tmp_ir_fd, ir_str.data(), ir_str.size());
+	fsync(tmp_ir_fd);
+	close(tmp_ir_fd);
+
+	int tmp_stub_fd = mkstemp(tmp_stub);
+	if (tmp_stub_fd < 0) {
+		SPDLOG_ERROR("maca_attach_impl: mkstemp(stub) failed");
+		cleanup_tmp_files();
+		return -EFAULT;
+	}
+	static const char stub_source[] =
+		"extern \"C\" __global__ void bpf_main() {}\n";
+	(void)!write(tmp_stub_fd, stub_source, sizeof(stub_source) - 1);
+	fsync(tmp_stub_fd);
+	close(tmp_stub_fd);
+
+	int tmp_out_fd = mkstemp(tmp_out);
+	if (tmp_out_fd < 0) {
+		SPDLOG_ERROR("maca_attach_impl: mkstemp(output) failed");
+		cleanup_tmp_files();
+		return -EFAULT;
+	}
+	close(tmp_out_fd);
+
+	std::string maca_helper;
+	const char *env_helper = std::getenv("GPROBE_MACA_PIPELINE_HELPER");
+	if (env_helper && env_helper[0]) {
+		maca_helper = env_helper;
+	} else {
+		maca_helper = DEFAULT_MACA_PIPELINE_HELPER;
+	}
+	const char *helper_path = get_default_helper_path();
+
+	std::vector<char *> args;
+	args.push_back(const_cast<char *>(maca_helper.c_str()));
+	args.push_back(const_cast<char *>("--maca"));
+	args.push_back(const_cast<char *>(tmp_stub));
+	args.push_back(const_cast<char *>("--ir"));
+	args.push_back(const_cast<char *>(tmp_ir));
+	args.push_back(const_cast<char *>("--helper"));
+	args.push_back(const_cast<char *>(helper_path));
+	args.push_back(const_cast<char *>("--kernel"));
+	args.push_back(const_cast<char *>("bpf_main"));
+	args.push_back(const_cast<char *>("--mcpu"));
+	args.push_back(const_cast<char *>(mcpu.c_str()));
+	args.push_back(const_cast<char *>("--output"));
+	args.push_back(const_cast<char *>(tmp_out));
+	args.push_back(nullptr);
+
+	std::ostringstream cmd_desc;
+	for (const auto *a : args) {
+		if (a)
+			cmd_desc << a << ' ';
+	}
+	SPDLOG_INFO("maca_attach_impl: fork+exec {}", cmd_desc.str());
+
+	pid_t pid = fork();
+	if (pid < 0) {
+		SPDLOG_ERROR("maca_attach_impl: fork failed");
+		cleanup_tmp_files();
+		return -EFAULT;
+	}
+	if (pid == 0) {
+		// Same isolation as the attach pipeline: never re-enter the
+		// agent constructor in the helper, and keep debug knobs out.
+		unsetenv("LD_PRELOAD");
+		unsetenv("GPROBE_LOG_OUTPUT");
+		unsetenv("GPROBE_MACA_PIPELINE_HELPER");
+		unsetenv("GPROBE_MACA_SOURCE");
+		unsetenv("GPROBE_MACA_HELPER_PATH");
+		unsetenv("GPROBE_MACA_MCPU");
+		unsetenv("SPDLOG_LEVEL");
+		execvp(maca_helper.c_str(), args.data());
+		_exit(127);
+	}
+	int status;
+	waitpid(pid, &status, 0);
+	if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+		SPDLOG_ERROR(
+			"maca_attach_impl: maca-pipeline-helper failed (status={})",
+			status);
+		cleanup_tmp_files();
+		return -EFAULT;
+	}
+
+	std::ifstream obj_file(tmp_out, std::ios::binary);
+	if (!obj_file.is_open()) {
+		SPDLOG_ERROR("maca_attach_impl: cannot open output {}",
+			     tmp_out);
+		cleanup_tmp_files();
+		return -EFAULT;
+	}
+	std::vector<uint8_t> obj_data((std::istreambuf_iterator<char>(obj_file)),
+				      std::istreambuf_iterator<char>());
+	obj_file.close();
+	cleanup_tmp_files();
+	if (obj_data.empty()) {
+		SPDLOG_ERROR("maca_attach_impl: output is empty");
+		return -EFAULT;
+	}
+	SPDLOG_INFO("maca_attach_impl: device object loaded, {} bytes",
+		    obj_data.size());
+
+	if (auto undefined = find_undefined_device_symbols(obj_data);
+	    !undefined.empty()) {
+		std::ostringstream missing;
+		for (const auto &name : undefined)
+			missing << ' ' << name;
+		SPDLOG_ERROR(
+			"maca_attach_impl: device object has {} undefined symbol(s):{} — trampoline '{}' does not implement every _bpf_helper_ext_<id> the eBPF program calls; refusing to load",
+			undefined.size(), missing.str(), helper_path);
+		return -EFAULT;
+	}
+
+	gprobe::maca::maca_runtime_env_guard runtime_env_guard;
+	mcModule_t module;
+	mcError_t result = mcModuleLoadData(&module, obj_data.data());
+	if (result != mcSuccess) {
+		SPDLOG_ERROR("maca_attach_impl: mcModuleLoadData failed: {}",
+			     mcGetErrorString(result));
+		return -EFAULT;
+	}
+
+	// Copy constData (CommSharedMem device pointer) + map_info to device,
+	// using the values cached at attach time.
+	mcDeviceptr_t constData_ptr = 0, map_info_ptr = 0;
+	size_t constData_sz = 0, map_info_sz = 0;
+	result = mcModuleGetGlobal(&constData_ptr, &constData_sz, module,
+				   "constData");
+	if (result != mcSuccess) {
+		SPDLOG_ERROR(
+			"maca_attach_impl: failed to get constData global: {}",
+			mcGetErrorString(result));
+		(void)mcModuleUnload(module);
+		return -EFAULT;
+	}
+	result = mcMemcpyHtoD(constData_ptr, &shared_mem_ptr,
+			      std::min(constData_sz, sizeof(shared_mem_ptr)));
+	if (result != mcSuccess) {
+		SPDLOG_ERROR(
+			"maca_attach_impl: mcMemcpyHtoD(constData) failed: {}",
+			mcGetErrorString(result));
+		(void)mcModuleUnload(module);
+		return -EFAULT;
+	}
+	if (!map_basic_info.has_value()) {
+		SPDLOG_ERROR(
+			"maca_attach_impl: map_basic_info is not set, cannot copy to device");
+		(void)mcModuleUnload(module);
+		return -EFAULT;
+	}
+	result = mcModuleGetGlobal(&map_info_ptr, &map_info_sz, module,
+				   "map_info");
+	if (result != mcSuccess) {
+		SPDLOG_ERROR(
+			"maca_attach_impl: failed to get map_info global: {}",
+			mcGetErrorString(result));
+		(void)mcModuleUnload(module);
+		return -EFAULT;
+	}
+	result = mcMemcpyHtoD(map_info_ptr, map_basic_info->data(),
+			      std::min(map_info_sz,
+				       map_basic_info->size() *
+					       sizeof(MapBasicInfo)));
+	if (result != mcSuccess) {
+		SPDLOG_ERROR(
+			"maca_attach_impl: mcMemcpyHtoD(map_info) failed: {}",
+			mcGetErrorString(result));
+		(void)mcModuleUnload(module);
+		return -EFAULT;
+	}
+	SPDLOG_INFO(
+		"maca_attach_impl: copied constData and map_info to device");
+
+	mcFunction_t kernel_func;
+	result = mcModuleGetFunction(&kernel_func, module, "bpf_main");
+	if (result != mcSuccess) {
+		SPDLOG_ERROR(
+			"maca_attach_impl: mcModuleGetFunction(bpf_main) failed: {}",
+			mcGetErrorString(result));
+		(void)mcModuleUnload(module);
+		return -EFAULT;
+	}
+	for (int i = 1; i <= run_count; i++) {
+		SPDLOG_INFO("Run {}", i);
+		result = mcModuleLaunchKernel(kernel_func, grid_dim_x,
+					      grid_dim_y, grid_dim_z,
+					      block_dim_x, block_dim_y,
+					      block_dim_z, 0, nullptr, nullptr,
+					      nullptr);
+		if (result != mcSuccess) {
+			SPDLOG_ERROR(
+				"maca_attach_impl: mcModuleLaunchKernel failed: {}",
+				mcGetErrorString(result));
+			(void)mcModuleUnload(module);
+			return -EFAULT;
+		}
+		result = mcDeviceSynchronize();
+		if (result != mcSuccess) {
+			SPDLOG_ERROR(
+				"maca_attach_impl: mcDeviceSynchronize failed: {}",
+				mcGetErrorString(result));
+			(void)mcModuleUnload(module);
+			return -EFAULT;
+		}
+	}
+	(void)mcModuleUnload(module);
+	return 0;
 }
 
 int maca_attach_impl::detach_by_id(int id)

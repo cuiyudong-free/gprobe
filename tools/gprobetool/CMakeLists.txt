@@ -59,4 +59,16 @@ else()
   endif()
 endif()
 
+if(GPROBE_ENABLE_MACA_ATTACH)
+  # MACA's libmcanalyzer.so bundles its own spdlog/fmt. gprobetool statically
+  # links a different spdlog; if its symbols stay in the dynamic symbol table
+  # they interpose MACA's and crash mcInit (ABI mismatch in the formatter).
+  # Localize spdlog/fmt so MACA binds its own — the same isolation the agent
+  # gets from agent.version (local: *).
+  file(WRITE ${CMAKE_CURRENT_BINARY_DIR}/gprobetool_maca.version
+    "{ local: *spdlog*; *fmt*; };\n")
+  target_link_options(gprobetool PRIVATE
+    "-Wl,--version-script=${CMAKE_CURRENT_BINARY_DIR}/gprobetool_maca.version")
+endif()
+
 install(TARGETS gprobetool CONFIGURATIONS Release Debug RelWithDebInfo DESTINATION ~/.gprobe)

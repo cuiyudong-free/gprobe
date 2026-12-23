@@ -378,6 +378,10 @@ public:
 	std::optional<attach::nv_attach_impl *> find_nv_attach_impl() const;
 #endif
 
+#ifdef GPROBE_ENABLE_MACA_ATTACH
+	std::optional<attach::maca_attach_impl *> find_maca_attach_impl() const;
+#endif
+
 private:
 	mutable std::mutex ctx_mutex;
 	// Stable shm epoch_seq last seen (even). Used to detect session switch and

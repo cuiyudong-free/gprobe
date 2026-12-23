@@ -176,6 +176,11 @@ bpf_attach_ctx::~bpf_attach_ctx()
 		stop_cuda_watcher_thread();
 	}
 #endif
+#ifdef GPROBE_ENABLE_MACA_ATTACH
+	if (maca_ctx) {
+		stop_maca_watcher_thread();
+	}
+#endif
 }
 
 // create a probe context
@@ -477,12 +482,19 @@ int bpf_attach_ctx::instantiate_bpf_link_handler_at(
 
 			const char *maca_src =
 				getenv("GPROBE_MACA_SOURCE");
-			if (!maca_src) {
+			// Direct-run programs (SEC("kprobe/__directly_run"))
+			// have no application kernel source to compile; the
+			// module is built from a stub at run time.
+			bool is_direct_run =
+				!maca_data.func_names.empty() &&
+				maca_data.func_names[0] == "__directly_run";
+			if (!maca_src && !is_direct_run) {
 				SPDLOG_ERROR(
 					"GPROBE_MACA_SOURCE not set, cannot compile MACA source");
 				return -EINVAL;
 			}
-			maca_data.maca_source_path = maca_src;
+			if (maca_src)
+				maca_data.maca_source_path = maca_src;
 
 			attach_id =
 				attach_impl->create_attach_with_ebpf_callback(

@@ -62,6 +62,18 @@ void stop_maca_watcher_before_shm_unmap()
 	stop_maca_watcher_thread_at_exit();
 }
 
+std::optional<attach::maca_attach_impl *>
+bpf_attach_ctx::find_maca_attach_impl() const
+{
+	for (const auto &entry : this->attach_impl_holders) {
+		if (auto p =
+			    dynamic_cast<attach::maca_attach_impl *>(entry.get());
+		    p)
+			return p;
+	}
+	return {};
+}
+
 void bpf_attach_ctx::start_maca_watcher_thread()
 {
 	if (!maca_ctx)
