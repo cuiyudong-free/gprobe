@@ -695,7 +695,7 @@ int gprobe_poll_from_ringbuf(int rb_fd, void *ctx,
 	}
 }
 
-#ifdef GPROBE_ENABLE_CUDA_ATTACH
+#if defined(GPROBE_ENABLE_CUDA_ATTACH) || defined(GPROBE_ENABLE_MACA_ATTACH)
 int gprobe_poll_gpu_ringbuf_map(int mapfd, void *ctx,
 				 void (*fn)(const void *, uint64_t, void *))
 {

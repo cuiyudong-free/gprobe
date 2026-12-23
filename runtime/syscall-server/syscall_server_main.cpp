@@ -603,7 +603,7 @@ extern "C" long syscall(long sysno, ...)
 }
 #endif
 
-#if defined(GPROBE_ENABLE_CUDA_ATTACH)
+#if defined(GPROBE_ENABLE_CUDA_ATTACH) || defined(GPROBE_ENABLE_MACA_ATTACH)
 extern "C" int gprobe_syscall_server__poll_gpu_ringbuf_map(
 	int mapfd, void *ctx, void (*fn)(const void *, uint64_t, void *))
 {

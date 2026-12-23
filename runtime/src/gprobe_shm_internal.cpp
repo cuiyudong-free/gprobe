@@ -1627,7 +1627,7 @@ void gprobe_shm::reset_server_state()
 		clear_syscall_pids();
 	}
 }
-#ifdef GPROBE_ENABLE_CUDA_ATTACH
+#if defined(GPROBE_ENABLE_CUDA_ATTACH) || defined(GPROBE_ENABLE_MACA_ATTACH)
 int gprobe_shm::poll_gpu_ringbuf_map(
 	int mapfd, const std::function<void(const void *, uint64_t)> &fn)
 {
@@ -1638,6 +1638,7 @@ int gprobe_shm::poll_gpu_ringbuf_map(
 	auto &map_handler =
 		std::get<bpf_map_handler>(manager->get_handler(mapfd));
 
+#if defined(GPROBE_ENABLE_CUDA_ATTACH)
 	auto impl_opt = map_handler.try_get_nv_gpu_ringbuf_map_impl();
 	if (!impl_opt) {
 		SPDLOG_ERROR(
@@ -1645,6 +1646,15 @@ int gprobe_shm::poll_gpu_ringbuf_map(
 			mapfd);
 		return -1;
 	}
+#elif defined(GPROBE_ENABLE_MACA_ATTACH)
+	auto impl_opt = map_handler.try_get_maca_gpu_ringbuf_map_impl();
+	if (!impl_opt) {
+		SPDLOG_ERROR(
+			"Failed to get maca_gpu_ringbuf_map_impl for mapfd {}",
+			mapfd);
+		return -1;
+	}
+#endif
 	auto &impl = *impl_opt;
 	return impl->drain_data(fn);
 }

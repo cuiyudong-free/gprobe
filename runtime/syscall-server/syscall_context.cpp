@@ -1227,7 +1227,7 @@ int syscall_context::handle_memfd_create(const char *name, int flags)
 	return gprobe_add_memfd_handler(name, flags);
 }
 
-#if defined(GPROBE_ENABLE_CUDA_ATTACH)
+#if defined(GPROBE_ENABLE_CUDA_ATTACH) || defined(GPROBE_ENABLE_MACA_ATTACH)
 int syscall_context::poll_gpu_ringbuf_map(int mapfd, void *ctx,
 
 					  void (*fn)(const void *, uint64_t,

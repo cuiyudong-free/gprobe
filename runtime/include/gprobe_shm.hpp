@@ -431,7 +431,7 @@ int gprobe_add_ureplace_or_override(int fd, int pid, const char *name,
 int gprobe_get_current_thread_cookie(uint64_t *out);
 
 int gprobe_add_custom_perf_event(int type, const char *attach_argument);
-#ifdef GPROBE_ENABLE_CUDA_ATTACH
+#if defined(GPROBE_ENABLE_CUDA_ATTACH) || defined(GPROBE_ENABLE_MACA_ATTACH)
 int gprobe_poll_gpu_ringbuf_map(int mapfd, void *ctx,
 				 void (*)(const void *, uint64_t, void *));
 #endif

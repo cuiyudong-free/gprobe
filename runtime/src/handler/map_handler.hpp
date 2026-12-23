@@ -24,6 +24,9 @@
 #if defined(GPROBE_ENABLE_CUDA_ATTACH)
 #include "bpf_map/gpu/nv_gpu_ringbuf_map.hpp"
 #endif
+#if defined(GPROBE_ENABLE_MACA_ATTACH)
+#include "bpf_map/gpu/maca_gpu_ringbuf_map.hpp"
+#endif
 
 #if __APPLE__
 #include "spinlock_wrapper.hpp"
@@ -272,6 +275,10 @@ class bpf_map_handler {
 #if defined(GPROBE_ENABLE_CUDA_ATTACH)
 	std::optional<nv_gpu_ringbuf_map_impl *>
 	try_get_nv_gpu_ringbuf_map_impl() const;
+#endif
+#if defined(GPROBE_ENABLE_MACA_ATTACH)
+	std::optional<maca_gpu_ringbuf_map_impl *>
+	try_get_maca_gpu_ringbuf_map_impl() const;
 #endif
     private:
 	int id = 0;

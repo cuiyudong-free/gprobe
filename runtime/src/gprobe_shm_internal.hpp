@@ -355,6 +355,8 @@ public:
 	{
 		return cuda_comm_shared_mem;
 	}
+#endif
+#if defined(GPROBE_ENABLE_CUDA_ATTACH) || defined(GPROBE_ENABLE_MACA_ATTACH)
 	int poll_gpu_ringbuf_map(
 		int mapfd, const std::function<void(const void *, uint64_t)> &);
 #endif
