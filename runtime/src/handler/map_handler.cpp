@@ -283,6 +283,14 @@ const void *bpf_map_handler::map_lookup_elem(const void *key,
 				map_impl_ptr.get());
 		return do_lookup(impl);
 	}
+	case bpf_map_type::BPF_MAP_TYPE_GPU_HASH_MAP: {
+		// Shared hash map: values are allocated in the shm segment, so the
+		// agent can hand the GPU a dereferenceable device pointer after the
+		// host->device offset conversion.
+		auto impl = static_cast<lru_var_hash_map_impl *>(
+			map_impl_ptr.get());
+		return do_lookup(impl);
+	}
 #endif
 	default:
 		auto func_ptr = global_map_ops_table[(int)type].elem_lookup;
@@ -461,6 +469,11 @@ long bpf_map_handler::map_update_elem(const void *key, const void *value,
 				map_impl_ptr.get());
 		return do_update(impl);
 	}
+	case bpf_map_type::BPF_MAP_TYPE_GPU_HASH_MAP: {
+		auto impl = static_cast<lru_var_hash_map_impl *>(
+			map_impl_ptr.get());
+		return do_update(impl);
+	}
 #endif
 	case bpf_map_type::BPF_MAP_TYPE_LPM_TRIE: {
 		auto impl =
@@ -628,6 +641,11 @@ int bpf_map_handler::bpf_map_get_next_key(const void *key, void *next_key,
 		auto impl =
 			static_cast<maca_gpu_per_thread_array_map_impl *>(
 				map_impl_ptr.get());
+		return do_get_next_key(impl);
+	}
+	case bpf_map_type::BPF_MAP_TYPE_GPU_HASH_MAP: {
+		auto impl = static_cast<lru_var_hash_map_impl *>(
+			map_impl_ptr.get());
 		return do_get_next_key(impl);
 	}
 #endif
@@ -812,6 +830,11 @@ long bpf_map_handler::map_delete_elem(const void *key, bool from_syscall) const
 		auto impl =
 			static_cast<maca_gpu_per_thread_array_map_impl *>(
 				map_impl_ptr.get());
+		return do_delete(impl);
+	}
+	case bpf_map_type::BPF_MAP_TYPE_GPU_HASH_MAP: {
+		auto impl = static_cast<lru_var_hash_map_impl *>(
+			map_impl_ptr.get());
 		return do_delete(impl);
 	}
 #endif
@@ -1237,6 +1260,16 @@ int bpf_map_handler::map_init(managed_shared_memory &memory)
 		init_refcnt();
 		return 0;
 	}
+	case bpf_map_type::BPF_MAP_TYPE_GPU_HASH_MAP: {
+		SPDLOG_INFO(
+			"Map {} (lru_var_hash_map_impl) shared hash for GPU",
+			name.c_str());
+		map_impl_ptr = memory.construct<lru_var_hash_map_impl>(
+			boost::interprocess::anonymous_instance)(
+			memory, key_size, value_size, max_entries);
+		init_refcnt();
+		return 0;
+	}
 #endif
 	case bpf_map_type::BPF_MAP_TYPE_LPM_TRIE: {
 		map_impl_ptr = memory.construct<lpm_trie_map_impl>(
@@ -1398,6 +1431,10 @@ void bpf_map_handler::map_free(managed_shared_memory &memory) const
 		memory.destroy_ptr(maca_impl);
 		break;
 	}
+	case bpf_map_type::BPF_MAP_TYPE_GPU_HASH_MAP: {
+		memory.destroy_ptr(static_cast<lru_var_hash_map_impl *>(impl));
+		break;
+	}
 #endif
 
 	default:
@@ -1547,6 +1584,12 @@ void *bpf_map_handler::get_gpu_map_extra_buffer() const
 		return (void *)static_cast<maca_gpu_per_thread_array_map_impl *>(
 			       map_impl_ptr.get())
 			->get_gpu_mem_buffer();
+	}
+	if (this->type == bpf_map_type::BPF_MAP_TYPE_GPU_HASH_MAP) {
+		// No single contiguous buffer: the GPU reaches entries through the
+		// MAP_LOOKUP/MAP_UPDATE helper path, and values live in the shm
+		// segment allocated per entry.
+		return nullptr;
 	}
 #endif
 
