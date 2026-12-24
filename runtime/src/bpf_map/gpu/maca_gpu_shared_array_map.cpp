@@ -74,6 +74,15 @@ long maca_gpu_shared_array_map_impl::elem_delete(const void *key)
 int maca_gpu_shared_array_map_impl::map_get_next_key(const void *key,
 						     void *next_key)
 {
+	if (key == nullptr) {
+		// nullptr means the first key
+		if (max_entries == 0) {
+			errno = ENOENT;
+			return -1;
+		}
+		*(uint32_t *)next_key = 0;
+		return 0;
+	}
 	auto key_val = *(uint32_t *)key;
 	if (key_val >= max_entries - 1) {
 		errno = ENOENT;

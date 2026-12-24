@@ -215,6 +215,7 @@ int kprobe_exec() {
 - **[maca-counter-two-probe](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca-counter-two-probe)**: MetaX MACA kprobe + kretprobe counter on one kernel (per-block entry timestamp, per-pid call count and cumulative duration)
 - **[rocm-counter](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/rocm-counter)**: AMD ROCm GPU instrumentation (experimental)
 - **[maca_launchlate](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca_launchlate)**: MetaX MACA launch-pacing profiler (CPU uprobe on `mcLaunchKernel` + GPU kprobe; reports CPU/GPU interval histograms)
+- **[maca_host_map_test](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca_host_map_test)**: MetaX MACA host-backed map test (port of `host_map_test`: `1502`/`1503` already live in registered host memory, per-thread counters + shared counters + entry timestamps)
 
 ### Key Components
 
