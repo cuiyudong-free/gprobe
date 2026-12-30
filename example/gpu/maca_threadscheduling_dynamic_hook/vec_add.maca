@@ -1,0 +1,137 @@
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <iostream>
+#include <ostream>
+#include <stdio.h>
+#include <stdlib.h>
+#include <mc_runtime.h>
+#include <unistd.h>
+#include <vector>
+#ifdef __linux__
+#include <sys/prctl.h>
+#include <linux/prctl.h>
+#endif
+
+/*
+ * A simple vector addition kernel.
+ *
+ * Dynamic-hook-friendly variant of example/gpu/maca_threadscheduling:
+ * N is passed as a kernel argument instead of living in __constant__
+ * memory. During late attach the agent loads a freshly instrumented
+ * module whose constant globals are not populated by the mcMemcpyToSymbol
+ * call that already happened at startup; kernel arguments, on the other
+ * hand, are forwarded by every launch, so the instrumented kernel still
+ * computes the correct result.
+ *
+ * The signature - and therefore the mxcc-mangled name
+ * _Z9vectorAddPKfS0_Pfi - matches the CUDA threadscheduling_dynamic_hook
+ * example, so the eBPF kprobe target stays stable.
+ */
+__global__ void vectorAdd(const float *A, const float *B, float *C, int N)
+{
+	int idx = blockIdx.x * blockDim.x + threadIdx.x;
+	if (idx < N)
+	{
+		C[idx] = A[idx] + B[idx];
+	}
+}
+
+static void maybe_allow_ptrace_for_dynamic_attach()
+{
+#ifdef __linux__
+	const char *env = getenv("GPROBE_ALLOW_PTRACE");
+	if (env == nullptr || env[0] == '\0')
+		return;
+	if (prctl(PR_SET_PTRACER, PR_SET_PTRACER_ANY) != 0) {
+		perror("prctl(PR_SET_PTRACER)");
+	}
+#endif
+}
+
+int main(int argc, char *argv[])
+{
+	maybe_allow_ptrace_for_dynamic_attach();
+
+	/*
+	 * 4 x 64 = 256 threads by default, same shape as the CUDA
+	 * threadscheduling_dynamic_hook example. 64 is exactly one
+	 * 64-wide wavefront on MACA, so every block runs a single full
+	 * warp. Override via argv to test other distributions; keep
+	 * gridDim.x * blockDim.x <= GPROBE_MAP_GPU_THREAD_COUNT.
+	 */
+	int num_blocks = 4;
+	int threads_per_block = 64;
+
+	if (argc >= 2)
+		num_blocks = atoi(argv[1]);
+	if (argc >= 3)
+		threads_per_block = atoi(argv[2]);
+
+	if (num_blocks <= 0 || threads_per_block <= 0)
+	{
+		fprintf(stderr, "num_blocks and threads_per_block must be positive\n");
+		return 1;
+	}
+
+	printf("MACA SM/Warp/Lane Mapping Test (Dynamic Hook)\n");
+	printf("=============================================\n");
+	printf("Blocks: %d, Threads per block: %d\n", num_blocks,
+	       threads_per_block);
+	printf("Total threads: %d\n", num_blocks * threads_per_block);
+	printf("Warps per block (64-wide wavefront): %d\n\n",
+	       (threads_per_block + 63) / 64);
+
+	const int h_N = num_blocks * threads_per_block;
+	size_t bytes = (size_t)h_N * sizeof(float);
+
+	/* Allocate and initialize host memory using vectors */
+	std::vector<float> h_A(h_N), h_B(h_N), h_C(h_N);
+
+	for (int i = 0; i < h_N; ++i)
+	{
+		h_A[i] = float(i);
+		h_B[i] = float(2 * i);
+	}
+
+	/* Allocate Device memory */
+	float *d_A, *d_B, *d_C;
+	mcMalloc((void **)&d_A, bytes);
+	mcMalloc((void **)&d_B, bytes);
+	mcMalloc((void **)&d_C, bytes);
+
+	/* Copy to device */
+	mcMemcpy(d_A, h_A.data(), bytes, mcMemcpyHostToDevice);
+	mcMemcpy(d_B, h_B.data(), bytes, mcMemcpyHostToDevice);
+
+	printf("Starting kernel loop (Ctrl+C to stop)...\n\n");
+
+	/* Run the kernel in a loop */
+	int iteration = 0;
+	while (true) {
+		/* Zero output array */
+		mcMemset(d_C, 0, bytes);
+
+		/* Launch kernel; N travels with every launch */
+		vectorAdd<<<dim3(num_blocks), dim3(threads_per_block)>>>(d_A, d_B, d_C, h_N);
+		mcDeviceSynchronize();
+
+		/* Copy result back to host */
+		mcMemcpy(h_C.data(), d_C, bytes, mcMemcpyDeviceToHost);
+
+		iteration++;
+		printf("\rIteration %d: C[0]=%.0f, C[1]=%.0f (expected 0, 3)",
+		       iteration, h_C[0], h_C[1]);
+		fflush(stdout);
+
+		/* Sleep for 2 seconds between iterations */
+		sleep(2);
+	}
+
+	/* Note: this code will never be reached due to the infinite loop */
+	mcFree(d_A);
+	mcFree(d_B);
+	mcFree(d_C);
+
+	return 0;
+}

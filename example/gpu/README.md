@@ -211,6 +211,7 @@ int kprobe_exec() {
 - **[maca_threadhist](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca_threadhist)**: MetaX MACA per-GPU-thread execution histogram (`BPF_MAP_TYPE_PERGPUTD_ARRAY_MAP` kretprobe)
 - **[mem_trace](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/mem_trace)**: Memory access pattern tracing and analysis
 - **[maca_threadscheduling](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca_threadscheduling)**: MetaX MACA SM/warp/lane mapping (per-thread slot map, host-side SM and warp histograms; `sm_id` is the workgroup id)
+- **[maca_threadscheduling_dynamic_hook](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca_threadscheduling_dynamic_hook)**: MetaX MACA SM/warp/lane mapping with late attach (`N` as kernel argument, `gprobe trace --pidof` dynamic injection)
 - **[directly_run_on_gpu](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/directly_run_on_gpu)**: Run eBPF programs directly on GPU without attaching to kernels
 - **[maca-counter-two-probe](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/maca-counter-two-probe)**: MetaX MACA kprobe + kretprobe counter on one kernel (per-block entry timestamp, per-pid call count and cumulative duration)
 - **[rocm-counter](https://github.com/Storage-and-OS-for-AI/gprobe/tree/master/example/gpu/rocm-counter)**: AMD ROCm GPU instrumentation (experimental)
